@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<title>城市地图点亮工具</title>
+<style>
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: "Microsoft YaHei", sans-serif;
+  }
+  body {
+    padding: 30px;
+    background: #f7fafa;
+    position: relative;
+    min-height: 100vh;
+  }
+
+  .search-box {
+    max-width: 800px;
+    margin: 0 auto 10px;
+  }
+  #city-input {
+    width: 100%;
+    padding: 12px 16px;
+    border: 1px solid #dcdfe6;
+    border-radius: 6px;
+    font-size: 16px;
+    outline: none;
+  }
+  #city-input:focus {
+    border-color: #409eff;
+  }
+
+  .timer-box {
+    max-width: 800px;
+    margin: 0 auto 20px;
+    display: flex;
+    align-items: center;
+    gap: 15px;
+  }
+  .timer-text {
+    font-size: 18px;
+    font-weight: bold;
+    color: #333;
+    min-width: 120px;
+  }
+  /* 已完成数量样式 */
+  .count-text {
+    font-size: 18px;
+    color: #2266cc;
+    font-weight: bold;
+  }
+  .timer-box button {
+    padding: 8px 20px;
+    border: none;
+    border-radius: 8px;
+    font-size: 14px;
+    cursor: pointer;
+    transition: all 0.2s ease;
+  }
+  #pauseBtn {
+    background-color: #e6a23c;
+    color: #fff;
+  }
+  #pauseBtn:hover:not(:disabled) {
+    background-color: #d4902b;
+  }
+  #stopBtn {
+    background-color: #f56c6c;
+    color: #fff;
+  }
+  #stopBtn:hover:not(:disabled) {
+    background-color: #e45757;
+  }
+  #restartBtn {
+    background-color: #409eff;
+    color: #fff;
+    display: none;
+  }
+  #restartBtn:hover {
+    background-color: #337ecc;
+  }
+  .timer-box button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+
+  /* 结果提示样式 */
+  .result-info {
+    max-width: 800px;
+    margin: 0 auto 15px;
+    padding: 12px 16px;
+    background: #fff;
+    border-radius: 8px;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+    font-size: 16px;
+    color: #333;
+    display: none;
+    line-height: 1.6;
+  }
+
+  #map-container {
+    max-width: 900px;
+    margin: 0 auto;
+    background: #fff;
+    padding: 20px;
+    border-radius: 12px;
+    box-shadow: 0 2px 12px rgba(0,0,0,0.08);
+    overflow: hidden;
+    cursor: pointer;
+    position: relative;
+  }
+  #map-container svg {
+    width: 100%;
+    height: auto;
+    display: block;
+    transform-origin: 0 0;
+  }
+
+  #city-tooltip {
+    position: fixed;
+    left: 20px;
+    bottom: 20px;
+    background: rgba(0,0,0,0.7);
+    color: #fff;
+    padding: 8px 16px;
+    border-radius: 6px;
+    font-size: 15px;
+    display: none;
+    z-index: 999;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+
+<div class="search-box">
+  <input type="text" id="city-input" placeholder="输入城市名（至少2个字）：沈阳、鞍山、延边、果洛、临夏" autocomplete="off">
+</div>
+
+<div class="timer-box">
+  <div class="timer-text" id="timer">03:00:00</div>
+  <!-- 已填出城市数量显示 -->
+  <div class="count-text" id="finishCount">0 / 391</div>
+  <button id="pauseBtn" disabled>暂停</button>
+  <button id="stopBtn" disabled>结束</button>
+  <button id="restartBtn">重新开始</button>
+</div>
+
+<!-- 结束结果展示区域 -->
+<div class="result-info" id="resultInfo"></div>
+
+<div id="map-container"></div>
+<div id="city-tooltip"></div>
+
+<script>
+const container = document.getElementById('map-container');
+const input = document.getElementById('city-input');
+const tooltip = document.getElementById('city-tooltip');
+const resultInfo = document.getElementById('resultInfo');
+const finishCountDom = document.getElementById('finishCount');
+const lightedCities = new Set();
+
+let isZoomed = false;
+const scale = 4;
+// 总倒计时：3小时 = 3 * 60 * 60 = 10800 秒
+const TOTAL_COUNT_DOWN = 3 * 60 * 60;
+
+// 计时器元素
+const timerDom = document.getElementById('timer');
+const pauseBtn = document.getElementById('pauseBtn');
+const stopBtn = document.getElementById('stopBtn');
+const restartBtn = document.getElementById('restartBtn');
+
+let timerInterval = null;
+let remainSeconds = TOTAL_COUNT_DOWN; // 剩余秒数
+let isRunning = false;
+let isGameOver = false;
+const originalFill = new Map();
+
+// 秒转 时:分:秒 格式
+function formatTime(sec) {
+  let h = Math.floor(sec / 3600);
+  let m = Math.floor((sec % 3600) / 60);
+  let s = sec % 60;
+  return `${h.toString().padStart(2,'0')}:${m.toString().padStart(2,'0')}:${s.toString().padStart(2,'0')}`;
+}
+
+// 更新已填出数量显示
+function updateFinishCount() {
+  finishCountDom.textContent = `${lightedCities.size} / ${container.querySelectorAll('path[name]').length}`;
+}
+
+// 自动启动倒计时
+function startTimerAuto() {
+  if (isRunning || isGameOver) return;
+  isRunning = true;
+  pauseBtn.disabled = false;
+  stopBtn.disabled = false;
+
+  timerInterval = setInterval(() => {
+    remainSeconds--;
+    timerDom.textContent = formatTime(remainSeconds);
+
+    // 倒计时为0，自动结束
+    if (remainSeconds <= 0) {
+      gameOver();
+    }
+  }, 1000);
+}
+
+// 统一结束游戏逻辑
+function gameOver() {
+  if (isGameOver) return;
+  clearInterval(timerInterval);
+  timerInterval = null;
+  isRunning = false;
+  isGameOver = true;
+
+  const allPaths = container.querySelectorAll('path[name]');
+  const totalCount = allPaths.length;
+  const rightCount = lightedCities.size;
+  const rate = totalCount === 0 ? 0 : (rightCount / totalCount * 100).toFixed(2);
+  const usedTime = TOTAL_COUNT_DOWN - remainSeconds;
+
+  // 结束后：不修改区块填充色，仅修改悬浮文字颜色
+  allPaths.forEach(path => {
+    const name = path.getAttribute('name');
+    path.onmouseenter = () => {
+      tooltip.textContent = name;
+      // 已填出：绿色文字；未填出：红色文字
+      tooltip.style.color = lightedCities.has(name) ? '#00ff00' : '#ff4444';
+      tooltip.style.display = 'block';
+    };
+    path.onmouseleave = () => {
+      tooltip.style.display = 'none';
+    };
+  });
+
+  // 结果展示（用时精确到秒）
+  resultInfo.innerHTML = `
+    你的得分 ${rightCount} / ${totalCount} = ${rate} %<br>
+    用时: ${formatTime(usedTime)} / ${formatTime(TOTAL_COUNT_DOWN)}
+  `;
+  resultInfo.style.display = 'block';
+
+  pauseBtn.style.display = 'none';
+  stopBtn.style.display = 'none';
+  restartBtn.style.display = 'inline-block';
+}
+
+// 暂停/继续
+pauseBtn.addEventListener('click', () => {
+  if (isGameOver) return;
+  if (isRunning) {
+    clearInterval(timerInterval);
+    isRunning = false;
+    pauseBtn.textContent = '继续';
+  } else {
+    isRunning = true;
+    pauseBtn.textContent = '暂停';
+    timerInterval = setInterval(() => {
+      remainSeconds--;
+      timerDom.textContent = formatTime(remainSeconds);
+      if (remainSeconds <= 0) {
+        gameOver();
+      }
+    }, 1000);
+  }
+});
+
+// 手动结束
+stopBtn.addEventListener('click', gameOver);
+
+// 重新开始
+restartBtn.addEventListener('click', () => {
+  clearInterval(timerInterval);
+  timerInterval = null;
+  // 重置倒计时
+  remainSeconds = TOTAL_COUNT_DOWN;
+  timerDom.textContent = formatTime(remainSeconds);
+  isRunning = false;
+  isGameOver = false;
+  pauseBtn.textContent = '暂停';
+
+  lightedCities.clear();
+  resultInfo.style.display = 'none';
+  // 恢复悬浮文字默认白色
+  tooltip.style.color = '#fff';
+  // 重置数量显示
+  updateFinishCount();
+
+  const allPaths = container.querySelectorAll('path[name]');
+  allPaths.forEach(path => {
+    const orig = originalFill.get(path);
+    if (orig) path.setAttribute('fill', orig);
+    path.onmouseenter = null;
+    path.onmouseleave = null;
+  });
+  bindTooltipEvent();
+
+  pauseBtn.style.display = 'inline-block';
+  stopBtn.style.display = 'inline-block';
+  restartBtn.style.display = 'none';
+  pauseBtn.disabled = true;
+  stopBtn.disabled = true;
+
+  input.value = '';
+});
+
+async function loadSvg() {
+  try {
+    const res = await fetch('https://raw.githubusercontent.com/eyz2021/Xiaoce/refs/heads/main/main.svg');
+    const text = await res.text();
+    container.innerHTML = text;
+
+    container.querySelectorAll('path[name]').forEach(path => {
+      originalFill.set(path, path.getAttribute('fill') || '');
+    });
+
+    bindTooltipEvent();
+    bindZoomClick();
+  } catch (err) {
+    alert('加载失败');
+  }
+}
+
+function bindTooltipEvent() {
+  container.querySelectorAll('path[name]').forEach(path => {
+    path.addEventListener('mouseenter', () => {
+      const name = path.getAttribute('name');
+      if (lightedCities.has(name)) {
+        tooltip.textContent = name;
+        tooltip.style.display = 'block';
+      }
+    });
+    path.addEventListener('mouseleave', () => {
+      tooltip.style.display = 'none';
+    });
+  });
+}
+
+function bindZoomClick() {
+  container.addEventListener('click', function(e) {
+    const svg = container.querySelector('svg');
+    if (!svg) return;
+
+    const rect = container.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    if (!isZoomed) {
+      const offsetX = x - (x * scale);
+      const offsetY = y - (y * scale);
+      svg.style.transform = `translate(${offsetX}px, ${offsetY}px) scale(${scale})`;
+      isZoomed = true;
+    } else {
+      svg.style.transform = 'translate(0,0) scale(1)';
+      isZoomed = false;
+    }
+  });
+}
+
+function findPreciseCity(keyword) {
+  keyword = keyword.trim();
+  if (keyword.length < 2) return null;
+
+  const list = container.querySelectorAll('path[name]');
+  for (const path of list) {
+    const fullName = path.getAttribute('name').trim();
+    if (fullName === keyword || fullName.startsWith(keyword)) {
+      return path;
+    }
+  }
+  return null;
+}
+
+// 输入事件
+input.addEventListener('input', () => {
+  if (isGameOver) return;
+  const val = input.value.trim();
+  const city = findPreciseCity(val);
+  if (city) {
+    const cityName = city.getAttribute('name');
+    // 已填充的城市 直接返回，不处理、不清空输入框
+    if (lightedCities.has(cityName)) {
+      return;
+    }
+    lightedCities.add(cityName);
+    if (lightedCities.size === 1) {
+      startTimerAuto();
+    }
+    city.setAttribute('fill', '#008000');
+    // 更新已填数量
+    updateFinishCount();
+    input.value = '';
+  }
+});
+
+// 回车事件
+input.addEventListener('keyup', e => {
+  if (isGameOver) return;
+  if (e.key === 'Enter') {
+    const val = input.value.trim();
+    const city = findPreciseCity(val);
+    if (city) {
+      const cityName = city.getAttribute('name');
+      // 已填充的城市 直接返回，不处理、不清空输入框
+      if (lightedCities.has(cityName)) {
+        return;
+      }
+      lightedCities.add(cityName);
+      if (lightedCities.size === 1) {
+        startTimerAuto();
+      }
+      city.setAttribute('fill', '#008000');
+      // 更新已填数量
+      updateFinishCount();
+      input.value = '';
+    }
+  }
+});
+
+loadSvg();
+</script>
+</body>
+</html>
